@@ -49,9 +49,7 @@ def get_entry_option(entry: ConfigEntry, key: str, default: Any = None) -> Any:
     return default
 
 
-def resolve_coordinates(
-    hass: HomeAssistant, entry: ConfigEntry
-) -> tuple[float, float]:
+def resolve_coordinates(hass: HomeAssistant, entry: ConfigEntry) -> tuple[float, float]:
     """Resolve ``(latitude, longitude)`` from the configured zone or HA home config.
 
     Always reads ``entry.options`` before ``entry.data``.
@@ -392,9 +390,7 @@ class CommunityCoordinator(DataUpdateCoordinator[CommunityData]):
                 else wf_res
             ),
             nearest_dog_park=(
-                prev.nearest_dog_park
-                if isinstance(dog_res, BaseException)
-                else dog_res
+                prev.nearest_dog_park if isinstance(dog_res, BaseException) else dog_res
             ),
             public_holidays=(
                 prev.public_holidays

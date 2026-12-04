@@ -16,7 +16,7 @@ from .entity import MoretonBayEntity
 from .models import HolidayEvent
 
 _WASTE_LOOKAHEAD_DAYS = 30
-_DEVICE_WASTE_NAME = "Moreton Bay Waste & Recycling"
+_DEVICE_WASTE_NAME = "Moreton Bay Waste"
 _DEVICE_HOLIDAYS_NAME = "Moreton Bay Holidays"
 
 
@@ -96,7 +96,10 @@ class MoretonBayWasteCalendar(MoretonBayEntity[CommunityCoordinator], CalendarEn
         end_date: datetime,
     ) -> list[CalendarEvent]:
         """Return all waste collection events within the requested date range."""
-        return self._build_events(start_date.date(), end_date.date())
+        return self._build_events(
+            dt_util.as_local(start_date).date(),
+            dt_util.as_local(end_date).date(),
+        )
 
 
 class MoretonBayHolidaysCalendar(
@@ -144,8 +147,8 @@ class MoretonBayHolidaysCalendar(
         end_date: datetime,
     ) -> list[CalendarEvent]:
         """Return all holiday events overlapping the requested date range."""
-        window_start = start_date.date()
-        window_end = end_date.date()
+        window_start = dt_util.as_local(start_date).date()
+        window_end = dt_util.as_local(end_date).date()
         if window_end < window_start:
             return []
 

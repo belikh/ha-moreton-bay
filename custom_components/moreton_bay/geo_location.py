@@ -81,7 +81,9 @@ class MoretonBayRoadGeoEvent(GeolocationEvent):
 
     def __init__(self, entry_id: str, incident: RoadIncident) -> None:
         """Initialise a road incident geolocation event entity."""
-        self._attr_unique_id = f"{entry_id}_geo_road_{incident.incident_id}"
+        self._attr_unique_id = (
+            f"{entry_id}_geo_road_{incident.source}_{incident.incident_id}"
+        )
         self._attr_device_info = device_info_for(
             entry_id, DEVICE_EMERGENCY, _DEVICE_EMERGENCY_NAME
         )
@@ -169,7 +171,7 @@ async def async_setup_entry(
                 hass.async_create_task(_async_remove_geo_entity(hass, stale_fire))
 
         current_roads: dict[str, RoadIncident] = {
-            incident.incident_id: incident
+            f"{incident.source}:{incident.incident_id}": incident
             for incident in data.road_incidents
             if incident.incident_id
             and _has_valid_coordinates(incident.latitude, incident.longitude)

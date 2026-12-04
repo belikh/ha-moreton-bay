@@ -1118,9 +1118,7 @@ class MoretonBayClient:
     # QLD DESI storm tides & wave buoys
     # ------------------------------------------------------------------
 
-    async def fetch_storm_tide(
-        self, lat: float, lon: float
-    ) -> StormTideReading | None:
+    async def fetch_storm_tide(self, lat: float, lon: float) -> StormTideReading | None:
         """Fetch QLD DESI 7-day storm-tide CSV and return nearest Moreton Bay site."""
         csv_text = await self._get_text(URL_STORM_TIDES_CSV)
         return parse_storm_tides_csv(csv_text, lat, lon)

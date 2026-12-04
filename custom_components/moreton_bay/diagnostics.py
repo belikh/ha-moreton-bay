@@ -13,9 +13,12 @@ from . import MoretonBayConfigEntry
 
 TO_REDACT: set[str] = {
     "address",
+    "house_no",
     "latitude",
     "longitude",
     "lot_plan",
+    "road",
+    "unit_no",
 }
 
 

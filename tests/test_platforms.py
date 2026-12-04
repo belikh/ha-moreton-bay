@@ -362,7 +362,7 @@ async def test_dynamic_geo_location_add_update_and_remove(
         ent_reg, "geo_location", mock_config_entry.entry_id, "geo_bushfire_qfd-002"
     )
     road1_eid = _entity_id(
-        ent_reg, "geo_location", mock_config_entry.entry_id, "geo_road_road-101"
+        ent_reg, "geo_location", mock_config_entry.entry_id, "geo_road_council_road-101"
     )
 
     fire1_state = hass.states.get(fire1_eid)
@@ -428,7 +428,10 @@ async def test_dynamic_geo_location_add_update_and_remove(
 
     # road-202 added
     road2_eid = _entity_id(
-        ent_reg, "geo_location", mock_config_entry.entry_id, "geo_road_road-202"
+        ent_reg,
+        "geo_location",
+        mock_config_entry.entry_id,
+        "geo_road_qldtraffic_road-202",
     )
     road2_state = hass.states.get(road2_eid)
     assert road2_state is not None

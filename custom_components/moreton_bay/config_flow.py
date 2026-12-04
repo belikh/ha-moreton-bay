@@ -76,7 +76,7 @@ def _zone_coordinates(
         return None
     try:
         return (float(raw_lat), float(raw_lon))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 

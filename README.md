@@ -22,7 +22,7 @@ Entities are organized into seven Home Assistant devices per configured zone:
 ### 2. Emergency & Road Alerts (+ Map Pins)
 - **QFD Bushfire Warnings**: Live Queensland Fire Department bushfire warnings within your configurable bushfire radius (default 25 km), exposed as count sensors, `Bushfire warning nearby` binary sensor, and live **Map (`geo_location`) pins**.
 - **Road Closures & QLDTraffic**: Combined City of Moreton Bay road closures and QLDTraffic road condition incidents within your local radius (default 5 km), exposed as count sensors, `Flooded roads nearby` binary sensor, and **Map (`geo_location`) pins**.
-- **Disaster Facilities & Sandbags**: Open evacuation centres, sandbag stations, and places of refuge (`Open disaster facilities` sensor, `Disaster facilities open` binary sensor, **Map pins**, and `Nearest evacuation centre` sensor).
+- **Disaster Facilities & Sandbags**: Open evacuation centres and sandbag stations (`Open disaster facilities` sensor, `Disaster facilities open` binary sensor, and `Nearest evacuation centre` sensor).
 
 ### 3. Live Rain & Creek/River Flood Gauges
 - **Nearest Rainfall Gauge**: Live 1-hour and 24-hour rainfall totals (mm), plus 3h / 6h / 12h readings in attributes.
@@ -82,14 +82,14 @@ trigger:
     at: "18:00:00"
 condition:
   - condition: state
-    entity_id: binary_sensor.waste_put_bins_out_tonight
+    entity_id: binary_sensor.moreton_bay_waste_put_bins_out_tonight
     state: "on"
 action:
   - action: notify.mobile_app_phone
     data:
       title: "Put the bins out tonight"
       message: >-
-        Collection tomorrow: {{ states('sensor.waste_this_week_s_bins') }}
+        Collection tomorrow: {{ states('sensor.moreton_bay_waste_this_week_s_bins') }}
 ```
 
 ### Nearby bushfire or local flood alert
@@ -99,8 +99,8 @@ alias: "Moreton Bay — Emergency Alert"
 trigger:
   - platform: state
     entity_id:
-      - binary_sensor.emergency_bushfire_warning_nearby
-      - binary_sensor.flood_local_flood_alert
+      - binary_sensor.moreton_bay_emergency_bushfire_warning_nearby
+      - binary_sensor.moreton_bay_flood_rain_local_flood_alert
     to: "on"
 action:
   - action: notify.mobile_app_phone
@@ -117,7 +117,7 @@ action:
 
 This integration is unofficial and is not endorsed by City of Moreton Bay or the Queensland Government.
 
-- **City of Moreton Bay Open Data** (Waste, Rainfall & Water Level Gauges, Road Closures, QLDTraffic Mirror, Disaster Facilities, Sandbag Stations, Places of Refuge, MyStreet DAs & Capital Projects, Planned Burns, Waste Facilities, Dog Parks, Divisions, Planning Zones & Hazard Overlays) — © City of Moreton Bay, licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- **City of Moreton Bay Open Data** (Waste, Rainfall & Water Level Gauges, Road Closures, QLDTraffic Mirror, Disaster Facilities, Sandbag Stations, MyStreet DAs & Capital Projects, Planned Burns, Waste Facilities, Dog Parks, Divisions, Planning Zones & Hazard Overlays) — © City of Moreton Bay, licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Queensland Fire Department (QFD)** — Live Bushfire Current Incidents GeoJSON feed, © State of Queensland.
 - **Queensland Department of Environment, Science and Innovation (DESI)** — Coastal Storm Tide & Wave Buoy 7-day operational CSV datasets, © State of Queensland ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 - **Queensland Department of Education** — State school holiday calendar (`.ics`), © State of Queensland.

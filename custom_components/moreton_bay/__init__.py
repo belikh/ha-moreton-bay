@@ -27,9 +27,7 @@ PLATFORMS: list[Platform] = [
 ]
 
 
-async def async_setup_entry(
-    hass: HomeAssistant, entry: MoretonBayConfigEntry
-) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: MoretonBayConfigEntry) -> bool:
     """Set up City of Moreton Bay from a config entry."""
     session = async_get_clientsession(hass)
     client = MoretonBayClient(session)
@@ -56,9 +54,7 @@ async def async_setup_entry(
     return True
 
 
-async def async_unload_entry(
-    hass: HomeAssistant, entry: MoretonBayConfigEntry
-) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: MoretonBayConfigEntry) -> bool:
     """Unload a City of Moreton Bay config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 

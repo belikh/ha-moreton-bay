@@ -106,7 +106,7 @@ def _active_school_holiday(
 ) -> HolidayEvent | None:
     """Return the active QLD school holiday period covering *today*, if any."""
     for event in events:
-        if event.start_date <= today <= event.end_date:
+        if event.start_date <= today < event.end_date:
             return event
     return None
 
