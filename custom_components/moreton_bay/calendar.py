@@ -1,4 +1,4 @@
-"""Calendar entity for Moreton Bay waste collections."""
+"""Calendar entities for City of Moreton Bay waste and QLD holidays."""
 
 from __future__ import annotations
 
@@ -6,41 +6,88 @@ from datetime import date, datetime, timedelta
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
-from . import MoretonBayCoordinator
-from .const import DOMAIN, MODE_WASTE
-from .waste import is_recycle_week, next_collection_date
+from . import MoretonBayConfigEntry, waste
+from .const import DEVICE_HOLIDAYS, DEVICE_WASTE
+from .coordinator import CommunityCoordinator
+from .entity import MoretonBayEntity
+from .models import HolidayEvent
 
-EPOCH = date(2026, 1, 5)
+_WASTE_LOOKAHEAD_DAYS = 30
+_DEVICE_WASTE_NAME = "Moreton Bay Waste & Recycling"
+_DEVICE_HOLIDAYS_NAME = "Moreton Bay Holidays"
 
 
-class MoretonBayCollectionsCalendar(
-    CoordinatorEntity[MoretonBayCoordinator], CalendarEntity
-):
-    """Calendar of general, recycling, and organics collections."""
+def _exclusive_end_date(start: date, end: date) -> date:
+    """Return an exclusive end date strictly after *start* for HA all-day events."""
+    if end > start:
+        return end
+    return start + timedelta(days=1)
 
-    _attr_has_entity_name = True
-    _attr_name = "Collections"
-    _attr_unique_id = "moreton_bay_collections_calendar"
-    _attr_device_info = DeviceInfo(
-        identifiers={(DOMAIN, DOMAIN)},
-        name="City of Moreton Bay",
-        manufacturer="belikh",
-        model="Moreton Bay Integration",
-        configuration_url="https://github.com/belikh/ha-moreton-bay",
+
+def _holiday_to_calendar_event(holiday: HolidayEvent) -> CalendarEvent:
+    """Convert a :class:`HolidayEvent` into a Home Assistant :class:`CalendarEvent`."""
+    end = _exclusive_end_date(holiday.start_date, holiday.end_date)
+    description = holiday.description.strip()
+    if not description and holiday.kind:
+        description = f"Queensland {holiday.kind} holiday"
+    return CalendarEvent(
+        start=holiday.start_date,
+        end=end,
+        summary=holiday.name,
+        description=description or None,
     )
 
-    def __init__(self, coordinator: MoretonBayCoordinator) -> None:
-        """Initialise the calendar entity."""
-        super().__init__(coordinator)
+
+class MoretonBayWasteCalendar(MoretonBayEntity[CommunityCoordinator], CalendarEntity):
+    """Calendar of kerbside general waste, recycling, and garden organics pickups."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "waste_calendar"
+    _attr_icon = "mdi:trash-can-outline"
+
+    def __init__(self, coordinator: CommunityCoordinator, entry_id: str) -> None:
+        """Initialise the waste collection calendar entity."""
+        super().__init__(
+            coordinator=coordinator,
+            entry_id=entry_id,
+            group_key=DEVICE_WASTE,
+            device_name=_DEVICE_WASTE_NAME,
+            unique_suffix="waste_calendar",
+        )
+
+    def _build_events(self, start: date, end: date) -> list[CalendarEvent]:
+        """Build all-day waste collection events between *start* and *end* inclusive."""
+        data = self.coordinator.data
+        if data is None or data.waste is None or not data.waste.bin_day:
+            return []
+
+        raw_events = waste.upcoming_events(
+            data.waste.bin_day,
+            data.waste.recycle_week,
+            start,
+            end,
+        )
+        return [
+            CalendarEvent(
+                start=ev.start_date,
+                end=_exclusive_end_date(ev.start_date, ev.end_date),
+                summary=ev.summary,
+                description=ev.description,
+            )
+            for ev in raw_events
+        ]
 
     @property
-    def active(self) -> bool:
-        """Return whether any collection happens tomorrow."""
-        return False
+    def event(self) -> CalendarEvent | None:
+        """Return today's or the next upcoming waste collection event."""
+        today = dt_util.now().date()
+        events = self._build_events(
+            today, today + timedelta(days=_WASTE_LOOKAHEAD_DAYS)
+        )
+        return events[0] if events else None
 
     async def async_get_events(
         self,
@@ -48,43 +95,78 @@ class MoretonBayCollectionsCalendar(
         start_date: datetime,
         end_date: datetime,
     ) -> list[CalendarEvent]:
-        """Return upcoming collection events (next 4 weeks)."""
-        waste = self.coordinator.waste or {}
-        bin_day = str(waste.get("Bin_Day") or "")
-        recycle_week = str(waste.get("Recycle_Week") or "")
-        if not bin_day:
+        """Return all waste collection events within the requested date range."""
+        return self._build_events(start_date.date(), end_date.date())
+
+
+class MoretonBayHolidaysCalendar(
+    MoretonBayEntity[CommunityCoordinator], CalendarEntity
+):
+    """Calendar of Queensland public holidays and state school holiday periods."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "holidays_calendar"
+    _attr_icon = "mdi:calendar-star"
+
+    def __init__(self, coordinator: CommunityCoordinator, entry_id: str) -> None:
+        """Initialise the Queensland holidays calendar entity."""
+        super().__init__(
+            coordinator=coordinator,
+            entry_id=entry_id,
+            group_key=DEVICE_HOLIDAYS,
+            device_name=_DEVICE_HOLIDAYS_NAME,
+            unique_suffix="holidays_calendar",
+        )
+
+    def _sorted_holidays(self) -> list[HolidayEvent]:
+        """Return all public and school holidays sorted by start date."""
+        data = self.coordinator.data
+        if data is None:
             return []
+        combined = [*data.public_holidays, *data.school_holidays]
+        combined.sort(key=lambda ev: (ev.start_date, ev.end_date, ev.name))
+        return combined
+
+    @property
+    def event(self) -> CalendarEvent | None:
+        """Return the currently active or next upcoming Queensland holiday event."""
+        today = dt_util.now().date()
+        for holiday in self._sorted_holidays():
+            end = _exclusive_end_date(holiday.start_date, holiday.end_date)
+            if end > today:
+                return _holiday_to_calendar_event(holiday)
+        return None
+
+    async def async_get_events(
+        self,
+        hass: HomeAssistant,
+        start_date: datetime,
+        end_date: datetime,
+    ) -> list[CalendarEvent]:
+        """Return all holiday events overlapping the requested date range."""
+        window_start = start_date.date()
+        window_end = end_date.date()
+        if window_end < window_start:
+            return []
+
         events: list[CalendarEvent] = []
-        cursor = start_date.date()
-        end = end_date.date()
-        while cursor <= end:
-            nxt = next_collection_date(bin_day, cursor)
-            if nxt is None or nxt > end:
-                break
-            is_recycle = is_recycle_week(recycle_week, nxt, EPOCH)
-            summary = "General waste" + (
-                " + recycling" if is_recycle else " + organics"
-            )
-            events.append(
-                CalendarEvent(
-                    summary=summary,
-                    start=nxt,
-                    end=nxt + timedelta(days=1),
-                    description=f"Bin day {bin_day.lower()} ({recycle_week})",
-                )
-            )
-            cursor = nxt + timedelta(days=7)
+        for holiday in self._sorted_holidays():
+            end = _exclusive_end_date(holiday.start_date, holiday.end_date)
+            if end > window_start and holiday.start_date <= window_end:
+                events.append(_holiday_to_calendar_event(holiday))
         return events
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: object,
+    entry: MoretonBayConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up the Moreton Bay calendar."""
-    assert hasattr(entry, "entry_id")
-    coordinator: MoretonBayCoordinator = hass.data[DOMAIN][entry.entry_id]  # type: ignore[index]
-    if coordinator.mode != MODE_WASTE:
-        return
-    async_add_entities([MoretonBayCollectionsCalendar(coordinator)])
+    """Set up City of Moreton Bay calendar entities from a config entry."""
+    coordinator = entry.runtime_data.community
+    async_add_entities(
+        [
+            MoretonBayWasteCalendar(coordinator, entry.entry_id),
+            MoretonBayHolidaysCalendar(coordinator, entry.entry_id),
+        ]
+    )
