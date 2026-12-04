@@ -3,29 +3,205 @@
     "step": {
       "user": {
         "title": "City of Moreton Bay",
+        "description": "Select a Home Assistant zone to monitor local Moreton Bay Council telemetry, alerts, coastal conditions, and waste schedules.",
         "data": {
-          "zone": "Zone (status + auto waste)",
-          "radius_km": "Radius (km)",
-          "scan_interval_hours": "Refresh interval (hours)",
-          "address": "Waste address override (leave blank = use zone)"
+          "zone": "Zone",
+          "radius_km": "Local radius (km)",
+          "bushfire_radius_km": "Bushfire warning radius (km)",
+          "address": "Waste address (optional)"
+        },
+        "data_description": {
+          "zone": "Home Assistant zone providing the latitude and longitude for all proximity lookups.",
+          "radius_km": "Search radius for road closures, development applications, capital projects, and planned burns (1–50 km).",
+          "bushfire_radius_km": "Search radius for Queensland Fire Department bushfire warnings (5–100 km).",
+          "address": "Leave blank to auto-detect your property waste schedule from the zone coordinates."
+        }
+      },
+      "confirm": {
+        "title": "Confirm waste collection schedule",
+        "description": "{waste_summary}",
+        "data": {
+          "address": "Waste address (optional)"
+        },
+        "data_description": {
+          "address": "Confirm the matched Council address, enter a different address, or clear the field to continue without a bin schedule."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure City of Moreton Bay",
+        "description": "Update your monitored zone, proximity radii, or waste collection address.",
+        "data": {
+          "zone": "Zone",
+          "radius_km": "Local radius (km)",
+          "bushfire_radius_km": "Bushfire warning radius (km)",
+          "address": "Waste address (optional)"
+        },
+        "data_description": {
+          "zone": "Home Assistant zone providing coordinates for proximity lookups.",
+          "radius_km": "Search radius for local incidents, development applications, capital projects, and planned burns.",
+          "bushfire_radius_km": "Search radius for Queensland Fire Department bushfire warnings.",
+          "address": "Leave blank to auto-detect from the zone coordinates."
         }
       }
     },
-    "abort": {
-      "already_configured": "This instance is already configured."
-    },
     "error": {
-      "address_required": "Address is required.",
-      "title_required": "Layer title is required."
+      "invalid_zone": "The selected zone does not exist or has no latitude/longitude coordinates.",
+      "address_not_found": "No Moreton Bay waste schedule matched that address. Check the spelling or leave blank to use zone coordinates.",
+      "cannot_connect": "Unable to reach City of Moreton Bay Open Data. Please try again."
+    },
+    "abort": {
+      "already_configured": "This zone and waste address combination is already configured.",
+      "reconfigure_successful": "City of Moreton Bay configuration updated."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Moreton Bay options",
+        "title": "City of Moreton Bay options",
+        "description": "Adjust monitored location, search radii, and polling intervals.",
         "data": {
-          "scan_interval_hours": "Refresh interval (hours)"
+          "zone": "Zone",
+          "address": "Waste address (optional)",
+          "radius_km": "Local radius (km)",
+          "bushfire_radius_km": "Bushfire warning radius (km)",
+          "emergency_interval_min": "Emergency & gauge refresh interval (minutes)",
+          "coast_interval_min": "Coastal tide & wave refresh interval (minutes)",
+          "community_interval_hours": "Community & waste refresh interval (hours)"
+        },
+        "data_description": {
+          "zone": "Home Assistant zone used for all proximity calculations.",
+          "address": "Leave blank to auto-detect from the selected zone coordinates.",
+          "radius_km": "Radius for road closures, development applications, projects, and planned burns (1–50 km).",
+          "bushfire_radius_km": "Radius for QFD bushfire warnings (5–100 km).",
+          "emergency_interval_min": "Polling interval for rain/flood gauges, bushfires, roads, and disaster facilities (5–60 min).",
+          "coast_interval_min": "Polling interval for DESI storm tides and wave buoys (15–180 min).",
+          "community_interval_hours": "Polling interval for waste, DAs, capital projects, property profile, and holidays (1–48 h)."
         }
+      }
+    },
+    "error": {
+      "invalid_zone": "The selected zone does not exist or has no latitude/longitude coordinates."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "next_bin_collection": {
+        "name": "Next bin collection"
+      },
+      "next_recycling_collection": {
+        "name": "Next recycling collection"
+      },
+      "next_organics_collection": {
+        "name": "Next organics collection"
+      },
+      "bin_day": {
+        "name": "Bin day"
+      },
+      "this_week_bins": {
+        "name": "This week's bins"
+      },
+      "bushfire_warnings": {
+        "name": "Bushfire warnings"
+      },
+      "road_closures": {
+        "name": "Road closures"
+      },
+      "open_disaster_facilities": {
+        "name": "Open disaster facilities"
+      },
+      "nearest_evac_centre": {
+        "name": "Nearest evacuation centre"
+      },
+      "nearest_rainfall_1h": {
+        "name": "Nearest rainfall (1h)"
+      },
+      "nearest_rainfall_24h": {
+        "name": "Nearest rainfall (24h)"
+      },
+      "nearest_water_level": {
+        "name": "Nearest water level"
+      },
+      "storm_tide_level": {
+        "name": "Storm tide level"
+      },
+      "storm_tide_residual": {
+        "name": "Storm tide residual"
+      },
+      "wave_height": {
+        "name": "Wave height"
+      },
+      "sea_temperature": {
+        "name": "Sea temperature"
+      },
+      "dam_north_pine": {
+        "name": "North Pine Dam"
+      },
+      "dam_sideling_creek": {
+        "name": "Sideling Creek Dam"
+      },
+      "dam_wivenhoe": {
+        "name": "Wivenhoe Dam"
+      },
+      "dam_somerset": {
+        "name": "Somerset Dam"
+      },
+      "development_applications": {
+        "name": "Development applications"
+      },
+      "capital_projects": {
+        "name": "Capital projects"
+      },
+      "planned_burns": {
+        "name": "Planned burns"
+      },
+      "nearest_waste_facility": {
+        "name": "Nearest waste facility"
+      },
+      "nearest_dog_park": {
+        "name": "Nearest dog park"
+      },
+      "council_division": {
+        "name": "Council division"
+      },
+      "planning_zone": {
+        "name": "Planning zone"
+      }
+    },
+    "binary_sensor": {
+      "put_bins_out_tonight": {
+        "name": "Put bins out tonight"
+      },
+      "recycling_out_tonight": {
+        "name": "Recycling out tonight"
+      },
+      "organics_out_tonight": {
+        "name": "Organics out tonight"
+      },
+      "bushfire_warning_nearby": {
+        "name": "Bushfire warning nearby"
+      },
+      "flooded_roads_nearby": {
+        "name": "Flooded roads nearby"
+      },
+      "disaster_facilities_open": {
+        "name": "Disaster facilities open"
+      },
+      "local_flood_alert": {
+        "name": "Local flood alert"
+      },
+      "qld_public_holiday": {
+        "name": "QLD public holiday"
+      },
+      "qld_school_holidays": {
+        "name": "QLD school holidays"
+      }
+    },
+    "calendar": {
+      "waste_calendar": {
+        "name": "Waste collection"
+      },
+      "holidays_calendar": {
+        "name": "QLD holidays"
       }
     }
   }

@@ -1,4 +1,4 @@
-"""Config flow for City of Moreton Bay — single mode with guided waste lookup."""
+"""Config flow and options flow for the City of Moreton Bay integration."""
 
 from __future__ import annotations
 
@@ -6,8 +6,13 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant import config_entries
-from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -15,256 +20,488 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
-    SelectSelector,
-    SelectSelectorConfig,
-    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 
+from .client import MoretonBayApiError, MoretonBayClient, normalise_address
 from .const import (
     CONF_ADDRESS,
+    CONF_BUSHFIRE_RADIUS_KM,
+    CONF_COAST_INTERVAL_MIN,
+    CONF_COMMUNITY_INTERVAL_HOURS,
+    CONF_EMERGENCY_INTERVAL_MIN,
     CONF_RADIUS_KM,
-    CONF_SCAN_INTERVAL,
     CONF_ZONE,
+    DEFAULT_BUSHFIRE_RADIUS_KM,
+    DEFAULT_COAST_INTERVAL,
+    DEFAULT_COMMUNITY_INTERVAL,
+    DEFAULT_EMERGENCY_INTERVAL,
     DEFAULT_RADIUS_KM,
     DEFAULT_ZONE,
     DOMAIN,
+    MAX_COAST_INTERVAL_MIN,
+    MAX_EMERGENCY_INTERVAL_MIN,
     MAX_SCAN_INTERVAL_HOURS,
+    MIN_COAST_INTERVAL_MIN,
+    MIN_EMERGENCY_INTERVAL_MIN,
     MIN_SCAN_INTERVAL_HOURS,
 )
+from .coordinator import get_entry_option
+from .models import WasteProperty
 
 _LOGGER = logging.getLogger(__name__)
 
-WASTE_QUERY_URL = (
-    "https://services-ap1.arcgis.com/152ojN3Ts9H3cdtl/arcgis/rest/services/"
-    "MBRC_Waste/FeatureServer/0/query"
+_RECONFIGURE_KEYS = frozenset(
+    {
+        CONF_ZONE,
+        CONF_RADIUS_KM,
+        CONF_BUSHFIRE_RADIUS_KM,
+        CONF_ADDRESS,
+    }
 )
 
 
-def _select(options: list[str]) -> SelectSelectorConfig:
-    """Build a dropdown config for *options* (capped for HA)."""
-    seen: list[str] = []
-    for value in options:
-        if value and value not in seen:
-            seen.append(value)
-    return SelectSelectorConfig(
-        options=seen[:500],
-        mode=SelectSelectorMode.DROPDOWN,
+def _zone_coordinates(
+    hass: HomeAssistant, zone_entity_id: str
+) -> tuple[float, float] | None:
+    """Return ``(latitude, longitude)`` for *zone_entity_id*, or ``None`` if invalid."""
+    state = hass.states.get(zone_entity_id)
+    if state is None:
+        return None
+    raw_lat = state.attributes.get("latitude")
+    raw_lon = state.attributes.get("longitude")
+    if raw_lat is None or raw_lon is None:
+        return None
+    try:
+        return (float(raw_lat), float(raw_lon))
+    except TypeError, ValueError:
+        return None
+
+
+def _build_unique_id(zone: str, address: str | None) -> str:
+    """Build a normalised lowercase unique ID from zone and optional address."""
+    addr_part = (
+        normalise_address(address).lower() if address and address.strip() else "auto"
+    )
+    return f"{zone.strip().lower()}_{addr_part}"
+
+
+def _entry_title(hass: HomeAssistant, zone: str) -> str:
+    """Build a human-friendly config entry title for *zone*."""
+    state = hass.states.get(zone)
+    label = (
+        str(state.attributes.get("friendly_name") or zone)
+        if state is not None
+        else zone
+    )
+    return f"City of Moreton Bay ({label})"
+
+
+def _build_location_schema(
+    *,
+    zone: str = DEFAULT_ZONE,
+    radius_km: float = DEFAULT_RADIUS_KM,
+    bushfire_radius_km: float = DEFAULT_BUSHFIRE_RADIUS_KM,
+    address: str = "",
+) -> vol.Schema:
+    """Build the shared location/radius/address form schema."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_ZONE, default=zone): EntitySelector(
+                EntitySelectorConfig(domain="zone", multiple=False)
+            ),
+            vol.Required(CONF_RADIUS_KM, default=radius_km): NumberSelector(
+                NumberSelectorConfig(
+                    min=1.0,
+                    max=50.0,
+                    step=0.5,
+                    unit_of_measurement="km",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_BUSHFIRE_RADIUS_KM, default=bushfire_radius_km
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=5.0,
+                    max=100.0,
+                    step=5.0,
+                    unit_of_measurement="km",
+                    mode=NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Optional(CONF_ADDRESS, default=address): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.TEXT)
+            ),
+        }
     )
 
 
-async def _fetch_distinct(hass: Any, where: str, field: str) -> list[str]:
-    """Fetch distinct values for *field* from the waste layer."""
-    try:
-        session = async_get_clientsession(hass)
-        async with session.get(
-            WASTE_QUERY_URL,
-            params={
-                "where": where,
-                "outFields": field,
-                "returnGeometry": "false",
-                "returnDistinctValues": "true",
-                "orderByFields": field,
-                "resultRecordCount": "500",
-                "f": "pjson",
-            },
-        ) as response:
-            response.raise_for_status()
-            payload = await response.json()
-        values = [
-            str(item.get("attributes", {}).get(field) or "").strip()
-            for item in payload.get("features") or []
-        ]
-        return [value for value in values if value]
-    except Exception:  # noqa: BLE001 - wizard falls back to manual entry
-        return []
-
-
-class MoretonBayConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle the single-mode config flow for Moreton Bay."""
+class MoretonBayConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Handle the config flow for City of Moreton Bay."""
 
     VERSION = 1
 
     def __init__(self) -> None:
-        """Initialise the wizard state."""
-        self._zone = DEFAULT_ZONE
-        self._radius = DEFAULT_RADIUS_KM
-        self._scan_interval = 6
-        self._address = ""
-        self._suburb = ""
-        self._street = ""
+        """Initialise config flow state."""
+        self._zone: str = DEFAULT_ZONE
+        self._radius_km: float = DEFAULT_RADIUS_KM
+        self._bushfire_radius_km: float = DEFAULT_BUSHFIRE_RADIUS_KM
+        self._address: str = ""
+        self._resolved_waste: WasteProperty | None = None
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: ConfigEntry,
+    ) -> MoretonBayOptionsFlow:
+        """Return the options flow handler."""
+        return MoretonBayOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Step 1: zone and radius (zone drives waste fallback + status)."""
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_ZONE, default=DEFAULT_ZONE): EntitySelector(
-                    EntitySelectorConfig(domain="zone", multiple=False)
-                ),
-                vol.Required(CONF_RADIUS_KM, default=DEFAULT_RADIUS_KM): NumberSelector(
-                    NumberSelectorConfig(
-                        min=0.1,
-                        max=50.0,
-                        step=0.1,
-                        unit_of_measurement="km",
-                        mode=NumberSelectorMode.BOX,
+        """Handle the initial configuration step."""
+        errors: dict[str, str] = {}
+        zone = self._zone
+        radius_km = self._radius_km
+        bushfire_radius_km = self._bushfire_radius_km
+        manual_address = self._address
+
+        if user_input is not None:
+            zone = str(user_input.get(CONF_ZONE) or DEFAULT_ZONE).strip()
+            radius_km = float(user_input.get(CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
+            bushfire_radius_km = float(
+                user_input.get(CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
+            )
+            manual_address = str(user_input.get(CONF_ADDRESS) or "").strip()
+
+            coords = _zone_coordinates(self.hass, zone)
+            if coords is None:
+                errors[CONF_ZONE] = "invalid_zone"
+            else:
+                lat, lon = coords
+                client = MoretonBayClient(async_get_clientsession(self.hass))
+                waste: WasteProperty | None = None
+                try:
+                    if manual_address:
+                        waste = await client.fetch_waste_property(manual_address)
+                        if waste is None:
+                            errors[CONF_ADDRESS] = "address_not_found"
+                    else:
+                        waste = await client.fetch_waste_for_point(lat, lon)
+                except MoretonBayApiError:
+                    _LOGGER.warning(
+                        "Failed to query Moreton Bay waste endpoint during setup"
                     )
-                ),
-                vol.Optional(CONF_SCAN_INTERVAL, default=6): NumberSelector(
-                    NumberSelectorConfig(
-                        min=MIN_SCAN_INTERVAL_HOURS,
-                        max=MAX_SCAN_INTERVAL_HOURS,
-                        step=1.0,
-                        unit_of_measurement="hours",
-                        mode=NumberSelectorMode.BOX,
+                    errors["base"] = "cannot_connect"
+
+                if not errors:
+                    resolved_address = (
+                        waste.address
+                        if waste is not None and waste.address
+                        else manual_address
                     )
-                ),
-            }
-        )
-        if user_input is not None:
-            self._zone = str(user_input.get(CONF_ZONE) or DEFAULT_ZONE)
-            self._radius = float(user_input.get(CONF_RADIUS_KM) or DEFAULT_RADIUS_KM)
-            raw_interval = user_input.get(CONF_SCAN_INTERVAL, 6)
-            try:
-                self._scan_interval = int(float(raw_interval))
-            except TypeError, ValueError:
-                self._scan_interval = 6
-            return await self.async_step_suburb()
-        return self.async_show_form(step_id="user", data_schema=schema)
+                    await self.async_set_unique_id(
+                        _build_unique_id(zone, resolved_address)
+                    )
+                    self._abort_if_unique_id_configured()
 
-    async def async_step_suburb(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Step 2: pick a suburb (guided) or type a full address."""
-        if user_input is not None:
-            manual = str(user_input.get(CONF_ADDRESS) or "").strip()
-            if manual:
-                self._address = manual.upper()
-                return await self.async_step_confirm()
-            self._suburb = str(user_input.get("suburb") or "")
-            if self._suburb:
-                return await self.async_step_street()
-        suburbs = await _fetch_distinct(self.hass, "1=1", "Suburb")
-        schema = vol.Schema(
-            {
-                vol.Optional("suburb"): SelectSelector(_select(suburbs)),
-                vol.Optional(CONF_ADDRESS): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.TEXT)
-                ),
-            }
-        )
-        return self.async_show_form(step_id="suburb", data_schema=schema)
+                    self._zone = zone
+                    self._radius_km = radius_km
+                    self._bushfire_radius_km = bushfire_radius_km
+                    self._address = resolved_address
+                    self._resolved_waste = waste
+                    return await self.async_step_confirm()
 
-    async def async_step_street(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Step 3: pick a street within the suburb."""
-        if user_input is not None:
-            manual = str(user_input.get(CONF_ADDRESS) or "").strip()
-            if manual:
-                self._address = manual.upper()
-                return await self.async_step_confirm()
-            self._street = str(user_input.get("street") or "")
-            if self._street:
-                return await self.async_step_house()
-        where = f"Suburb='{self._suburb.replace(chr(39), chr(39) * 2)}'"
-        streets = await _fetch_distinct(self.hass, where, "Road")
-        schema = vol.Schema(
-            {
-                vol.Required("street"): SelectSelector(_select(streets)),
-                vol.Optional(CONF_ADDRESS): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.TEXT)
-                ),
-            }
+        return self.async_show_form(
+            step_id="user",
+            data_schema=_build_location_schema(
+                zone=zone,
+                radius_km=radius_km,
+                bushfire_radius_km=bushfire_radius_km,
+                address=manual_address,
+            ),
+            errors=errors,
         )
-        return self.async_show_form(step_id="street", data_schema=schema)
-
-    async def async_step_house(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Step 4: pick a house number within the street."""
-        if user_input is not None:
-            manual = str(user_input.get(CONF_ADDRESS) or "").strip()
-            if manual:
-                self._address = manual.upper()
-                return await self.async_step_confirm()
-            house = str(user_input.get("house") or "").strip()
-            if house:
-                self._address = f"{house} {self._street} {self._suburb}"
-                return await self.async_step_confirm()
-        where = (
-            f"Suburb='{self._suburb.replace(chr(39), chr(39) * 2)}' "
-            f"AND Road='{self._street.replace(chr(39), chr(39) * 2)}'"
-        )
-        houses = await _fetch_distinct(self.hass, where, "House_No")
-        schema = vol.Schema(
-            {
-                vol.Required("house"): SelectSelector(_select(houses)),
-                vol.Optional(CONF_ADDRESS): TextSelector(
-                    TextSelectorConfig(type=TextSelectorType.TEXT)
-                ),
-            }
-        )
-        return self.async_show_form(step_id="house", data_schema=schema)
 
     async def async_step_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Step 5: confirm the matched council address (or leave blank for zone)."""
+        """Confirm the auto-resolved waste property or allow manual override."""
+        errors: dict[str, str] = {}
+        current_address = self._address
+
         if user_input is not None:
-            address = str(user_input.get(CONF_ADDRESS) or "").strip()
-            data: dict[str, Any] = {
-                CONF_ZONE: self._zone,
-                CONF_RADIUS_KM: self._radius,
-            }
-            if address:
-                data[CONF_ADDRESS] = address.upper()
-            elif self._address:
-                data[CONF_ADDRESS] = self._address.upper()
-            return self.async_create_entry(
-                title=f"City of Moreton Bay — {self._zone}",
-                data=data,
-                options={CONF_SCAN_INTERVAL: self._scan_interval},
+            entered_address = str(user_input.get(CONF_ADDRESS) or "").strip()
+            current_address = entered_address
+
+            if entered_address and normalise_address(
+                entered_address
+            ) != normalise_address(self._address):
+                client = MoretonBayClient(async_get_clientsession(self.hass))
+                try:
+                    waste = await client.fetch_waste_property(entered_address)
+                except MoretonBayApiError:
+                    _LOGGER.warning(
+                        "Failed to validate manual waste address during confirm"
+                    )
+                    errors["base"] = "cannot_connect"
+                else:
+                    if waste is None:
+                        errors[CONF_ADDRESS] = "address_not_found"
+                    else:
+                        self._resolved_waste = waste
+                        entered_address = waste.address or normalise_address(
+                            entered_address
+                        )
+
+            if not errors:
+                await self.async_set_unique_id(
+                    _build_unique_id(self._zone, entered_address)
+                )
+                self._abort_if_unique_id_configured()
+                data: dict[str, Any] = {
+                    CONF_ZONE: self._zone,
+                    CONF_RADIUS_KM: self._radius_km,
+                    CONF_BUSHFIRE_RADIUS_KM: self._bushfire_radius_km,
+                    CONF_ADDRESS: entered_address,
+                }
+                return self.async_create_entry(
+                    title=_entry_title(self.hass, self._zone),
+                    data=data,
+                )
+
+        if self._resolved_waste is not None:
+            waste_summary = (
+                f"Matched address: {self._resolved_waste.address} "
+                f"(Bin day: {self._resolved_waste.bin_day or 'Unknown'}, "
+                f"Recycle week: {self._resolved_waste.recycle_week or 'Unknown'})"
             )
+        else:
+            waste_summary = (
+                "No waste schedule matched — you can enter an address manually "
+                "or continue without bin schedule."
+            )
+
         schema = vol.Schema(
             {
-                vol.Optional(CONF_ADDRESS, default=self._address): TextSelector(
+                vol.Optional(CONF_ADDRESS, default=current_address): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.TEXT)
                 )
             }
         )
-        return self.async_show_form(step_id="confirm", data_schema=schema)
+        return self.async_show_form(
+            step_id="confirm",
+            data_schema=schema,
+            description_placeholders={"waste_summary": waste_summary},
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle reconfiguration of zone, radii, and waste address."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        zone = str(get_entry_option(entry, CONF_ZONE, DEFAULT_ZONE) or DEFAULT_ZONE)
+        radius_km = float(get_entry_option(entry, CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
+        bushfire_radius_km = float(
+            get_entry_option(entry, CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
+        )
+        address = str(get_entry_option(entry, CONF_ADDRESS, "") or "")
+
+        if user_input is not None:
+            zone = str(user_input.get(CONF_ZONE) or DEFAULT_ZONE).strip()
+            radius_km = float(user_input.get(CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
+            bushfire_radius_km = float(
+                user_input.get(CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
+            )
+            address = str(user_input.get(CONF_ADDRESS) or "").strip()
+
+            coords = _zone_coordinates(self.hass, zone)
+            if coords is None:
+                errors[CONF_ZONE] = "invalid_zone"
+            elif address:
+                client = MoretonBayClient(async_get_clientsession(self.hass))
+                try:
+                    waste = await client.fetch_waste_property(address)
+                except MoretonBayApiError:
+                    _LOGGER.warning(
+                        "Failed to validate waste address during reconfigure"
+                    )
+                    errors["base"] = "cannot_connect"
+                else:
+                    if waste is None:
+                        errors[CONF_ADDRESS] = "address_not_found"
+                    else:
+                        address = waste.address or normalise_address(address)
+
+            if not errors:
+                data_updates: dict[str, Any] = {
+                    CONF_ZONE: zone,
+                    CONF_RADIUS_KM: radius_km,
+                    CONF_BUSHFIRE_RADIUS_KM: bushfire_radius_km,
+                    CONF_ADDRESS: address,
+                }
+                remaining_options = {
+                    key: value
+                    for key, value in entry.options.items()
+                    if key not in _RECONFIGURE_KEYS
+                }
+                return self.async_update_reload_and_abort(
+                    entry,
+                    title=_entry_title(self.hass, zone),
+                    data_updates=data_updates,
+                    options=remaining_options,
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_build_location_schema(
+                zone=zone,
+                radius_km=radius_km,
+                bushfire_radius_km=bushfire_radius_km,
+                address=address,
+            ),
+            errors=errors,
+        )
 
 
-class MoretonBayOptionsFlow(config_entries.OptionsFlow):
-    """Handle options flow for Moreton Bay."""
-
-    def __init__(self, entry: config_entries.ConfigEntry) -> None:
-        """Initialise the options flow."""
-        self._entry = entry
+class MoretonBayOptionsFlow(OptionsFlow):
+    """Handle options flow for City of Moreton Bay."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage options."""
+        """Manage location, proximity radii, and polling intervals."""
+        errors: dict[str, str] = {}
+        entry = self.config_entry
+
+        default_emergency_min = int(DEFAULT_EMERGENCY_INTERVAL.total_seconds() // 60)
+        default_coast_min = int(DEFAULT_COAST_INTERVAL.total_seconds() // 60)
+        default_community_hours = int(
+            DEFAULT_COMMUNITY_INTERVAL.total_seconds() // 3600
+        )
+
+        zone = str(get_entry_option(entry, CONF_ZONE, DEFAULT_ZONE) or DEFAULT_ZONE)
+        address = str(get_entry_option(entry, CONF_ADDRESS, "") or "")
+        radius_km = float(get_entry_option(entry, CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
+        bushfire_radius_km = float(
+            get_entry_option(entry, CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
+        )
+        emergency_min = int(
+            float(
+                get_entry_option(
+                    entry, CONF_EMERGENCY_INTERVAL_MIN, default_emergency_min
+                )
+            )
+        )
+        coast_min = int(
+            float(get_entry_option(entry, CONF_COAST_INTERVAL_MIN, default_coast_min))
+        )
+        community_hours = int(
+            float(
+                get_entry_option(
+                    entry, CONF_COMMUNITY_INTERVAL_HOURS, default_community_hours
+                )
+            )
+        )
+
         if user_input is not None:
-            scan_interval = user_input.get(CONF_SCAN_INTERVAL, 6)
-            try:
-                scan_interval = int(float(scan_interval))
-            except TypeError, ValueError:
-                pass
+            zone = str(user_input.get(CONF_ZONE) or DEFAULT_ZONE).strip()
+            address = str(user_input.get(CONF_ADDRESS) or "").strip()
+            radius_km = float(user_input.get(CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
+            bushfire_radius_km = float(
+                user_input.get(CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
+            )
+            emergency_min = int(
+                float(
+                    user_input.get(CONF_EMERGENCY_INTERVAL_MIN, default_emergency_min)
+                )
+            )
+            coast_min = int(
+                float(user_input.get(CONF_COAST_INTERVAL_MIN, default_coast_min))
+            )
+            community_hours = int(
+                float(
+                    user_input.get(
+                        CONF_COMMUNITY_INTERVAL_HOURS, default_community_hours
+                    )
+                )
+            )
+
+            if _zone_coordinates(self.hass, zone) is None:
+                errors[CONF_ZONE] = "invalid_zone"
             else:
-                user_input = {**user_input, CONF_SCAN_INTERVAL: scan_interval}
-            return self.async_create_entry(title="", data=user_input)
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        CONF_ZONE: zone,
+                        CONF_ADDRESS: address,
+                        CONF_RADIUS_KM: radius_km,
+                        CONF_BUSHFIRE_RADIUS_KM: bushfire_radius_km,
+                        CONF_EMERGENCY_INTERVAL_MIN: emergency_min,
+                        CONF_COAST_INTERVAL_MIN: coast_min,
+                        CONF_COMMUNITY_INTERVAL_HOURS: community_hours,
+                    },
+                )
+
         schema = vol.Schema(
             {
-                vol.Optional(
-                    CONF_SCAN_INTERVAL,
-                    default=self._entry.options.get(CONF_SCAN_INTERVAL, 6),
+                vol.Required(CONF_ZONE, default=zone): EntitySelector(
+                    EntitySelectorConfig(domain="zone", multiple=False)
+                ),
+                vol.Optional(CONF_ADDRESS, default=address): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.TEXT)
+                ),
+                vol.Required(CONF_RADIUS_KM, default=radius_km): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1.0,
+                        max=50.0,
+                        step=0.5,
+                        unit_of_measurement="km",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_BUSHFIRE_RADIUS_KM, default=bushfire_radius_km
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=5.0,
+                        max=100.0,
+                        step=5.0,
+                        unit_of_measurement="km",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_EMERGENCY_INTERVAL_MIN, default=emergency_min
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_EMERGENCY_INTERVAL_MIN,
+                        max=MAX_EMERGENCY_INTERVAL_MIN,
+                        step=1.0,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_COAST_INTERVAL_MIN, default=coast_min
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_COAST_INTERVAL_MIN,
+                        max=MAX_COAST_INTERVAL_MIN,
+                        step=1.0,
+                        unit_of_measurement="min",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_COMMUNITY_INTERVAL_HOURS, default=community_hours
                 ): NumberSelector(
                     NumberSelectorConfig(
                         min=MIN_SCAN_INTERVAL_HOURS,
@@ -273,14 +510,7 @@ class MoretonBayOptionsFlow(config_entries.OptionsFlow):
                         unit_of_measurement="hours",
                         mode=NumberSelectorMode.BOX,
                     )
-                )
+                ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
-
-
-def async_get_options_flow(
-    entry: config_entries.ConfigEntry,
-) -> MoretonBayOptionsFlow:
-    """Return the options flow handler."""
-    return MoretonBayOptionsFlow(entry)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
