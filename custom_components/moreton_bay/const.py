@@ -38,6 +38,10 @@ MAX_COAST_INTERVAL_MIN = 180
 # HTTP client tuning
 HTTP_TIMEOUT_SECONDS = 15
 MAX_CONCURRENT_REQUESTS = 6
+HTTP_MAX_RETRIES = 2
+HTTP_RETRY_BASE_DELAY = 0.5
+RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+USER_AGENT = "HomeAssistant-MoretonBay/1.1 (+https://github.com/belikh/ha-moreton-bay)"
 
 # Device group keys
 DEVICE_WASTE = "waste"
@@ -89,7 +93,6 @@ URL_SANDBAG_OPEN = (
 URL_DISASTER_ALL = (
     f"{ARCGIS_BASE_URL}/CMB_Disaster_Facilities_(All)/FeatureServer/0/query"
 )
-URL_PLACES_OF_REFUGE = f"{ARCGIS_BASE_URL}/Places_of_Refuge_view/FeatureServer/0/query"
 
 # QLD DESI coastal storm tides & wave buoys
 URL_STORM_TIDES_CSV = (

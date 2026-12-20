@@ -337,7 +337,18 @@ async def test_options_flow_updates_zone_radii_and_intervals(
     )
     mock_config_entry.add_to_hass(hass)
 
-    with patch(_SETUP_PATCH, return_value=True):
+    new_waste = WasteProperty(
+        address="5 BAY VIEW TERRACE",
+        bin_day="WEDNESDAY",
+        recycle_week="WEEK 1",
+    )
+    mock_client = MagicMock()
+    mock_client.fetch_waste_property = AsyncMock(return_value=new_waste)
+
+    with (
+        patch(_CLIENT_PATCH, return_value=mock_client),
+        patch(_SETUP_PATCH, return_value=True),
+    ):
         opt_init = await hass.config_entries.options.async_init(
             mock_config_entry.entry_id
         )
@@ -360,7 +371,7 @@ async def test_options_flow_updates_zone_radii_and_intervals(
         assert opt_err["type"] is FlowResultType.FORM
         assert opt_err["errors"] == {CONF_ZONE: "invalid_zone"}
 
-        # Valid submission saves options
+        # Valid submission saves options and normalises matched address
         opt_done = await hass.config_entries.options.async_configure(
             opt_err["flow_id"],
             {
@@ -378,10 +389,90 @@ async def test_options_flow_updates_zone_radii_and_intervals(
     assert opt_done["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.options == {
         CONF_ZONE: "zone.work",
-        CONF_ADDRESS: "5 BAY VIEW TCE",
+        CONF_ADDRESS: "5 BAY VIEW TERRACE",
         CONF_RADIUS_KM: 7.5,
         CONF_BUSHFIRE_RADIUS_KM: 35.0,
         CONF_EMERGENCY_INTERVAL_MIN: 15,
         CONF_COAST_INTERVAL_MIN: 45,
         CONF_COMMUNITY_INTERVAL_HOURS: 12,
     }
+
+
+async def test_reconfigure_aborts_on_collision_with_other_entry(
+    hass: HomeAssistant,
+    setup_home_zone: None,
+) -> None:
+    """Reconfigure aborts if the new zone/address collides with another entry."""
+    hass.states.async_set(
+        "zone.other",
+        "0",
+        {"latitude": -27.15, "longitude": 153.05, "friendly_name": "Other"},
+    )
+    entry_a = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=f"{DEFAULT_ZONE}_{SAMPLE_ADDRESS.lower()}",
+        data={CONF_ZONE: DEFAULT_ZONE, CONF_ADDRESS: SAMPLE_ADDRESS},
+    )
+    entry_b = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="zone.other_auto",
+        data={CONF_ZONE: "zone.other", CONF_ADDRESS: ""},
+    )
+    entry_a.add_to_hass(hass)
+    entry_b.add_to_hass(hass)
+
+    reconf_init = await entry_a.start_reconfigure_flow(hass)
+    reconf_res = await hass.config_entries.flow.async_configure(
+        reconf_init["flow_id"],
+        {
+            CONF_ZONE: "zone.other",
+            CONF_RADIUS_KM: DEFAULT_RADIUS_KM,
+            CONF_BUSHFIRE_RADIUS_KM: DEFAULT_BUSHFIRE_RADIUS_KM,
+            CONF_ADDRESS: "",
+        },
+    )
+    assert reconf_res["type"] is FlowResultType.ABORT
+    assert reconf_res["reason"] == "already_configured"
+
+
+async def test_options_flow_validates_address_errors(
+    hass: HomeAssistant,
+    setup_home_zone: None,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """OptionsFlow surfaces address_not_found and cannot_connect on lookup failure."""
+    mock_config_entry.add_to_hass(hass)
+    opt_init = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+
+    mock_client = MagicMock()
+    mock_client.fetch_waste_property = AsyncMock(return_value=None)
+    with patch(_CLIENT_PATCH, return_value=mock_client):
+        not_found = await hass.config_entries.options.async_configure(
+            opt_init["flow_id"],
+            {
+                CONF_ZONE: DEFAULT_ZONE,
+                CONF_ADDRESS: "999 NOWHERE ST",
+                CONF_RADIUS_KM: DEFAULT_RADIUS_KM,
+                CONF_BUSHFIRE_RADIUS_KM: DEFAULT_BUSHFIRE_RADIUS_KM,
+                CONF_EMERGENCY_INTERVAL_MIN: 10,
+                CONF_COAST_INTERVAL_MIN: 30,
+                CONF_COMMUNITY_INTERVAL_HOURS: 6,
+            },
+        )
+    assert not_found["errors"] == {CONF_ADDRESS: "address_not_found"}
+
+    mock_client.fetch_waste_property = AsyncMock(side_effect=MoretonBayApiError("down"))
+    with patch(_CLIENT_PATCH, return_value=mock_client):
+        cannot_conn = await hass.config_entries.options.async_configure(
+            opt_init["flow_id"],
+            {
+                CONF_ZONE: DEFAULT_ZONE,
+                CONF_ADDRESS: "999 NOWHERE ST",
+                CONF_RADIUS_KM: DEFAULT_RADIUS_KM,
+                CONF_BUSHFIRE_RADIUS_KM: DEFAULT_BUSHFIRE_RADIUS_KM,
+                CONF_EMERGENCY_INTERVAL_MIN: 10,
+                CONF_COAST_INTERVAL_MIN: 30,
+                CONF_COMMUNITY_INTERVAL_HOURS: 6,
+            },
+        )
+    assert cannot_conn["errors"] == {"base": "cannot_connect"}

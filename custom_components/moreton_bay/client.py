@@ -20,13 +20,16 @@ from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
 
 from .const import (
+    HTTP_MAX_RETRIES,
+    HTTP_RETRY_BASE_DELAY,
     HTTP_TIMEOUT_SECONDS,
     MAX_CONCURRENT_REQUESTS,
     QLD_COUNTY_CODE,
     QLD_TRAFFIC_LAYERS,
+    RETRYABLE_STATUS_CODES,
     SEQWATER_TARGET_DAMS,
     STORM_TIDE_SENTINEL,
     STORM_TIDE_SITES,
@@ -57,6 +60,7 @@ from .const import (
     URL_WASTE_FACILITIES,
     URL_WATER_LEVEL,
     URL_WAVE_BUOYS_CSV,
+    USER_AGENT,
     WAVE_BUOY_SENTINEL,
     WAVE_BUOY_SITES,
 )
@@ -95,9 +99,36 @@ def _escape_sql(value: str) -> str:
     return value.replace("'", "''")
 
 
+_STREET_SUFFIX_EXPAND: dict[str, str] = {
+    "AVE": "AVENUE",
+    "BLVD": "BOULEVARD",
+    "CCT": "CIRCUIT",
+    "CL": "CLOSE",
+    "CRES": "CRESCENT",
+    "CT": "COURT",
+    "DR": "DRIVE",
+    "ESP": "ESPLANADE",
+    "GR": "GROVE",
+    "HWY": "HIGHWAY",
+    "LN": "LANE",
+    "PDE": "PARADE",
+    "PL": "PLACE",
+    "RD": "ROAD",
+    "SQ": "SQUARE",
+    "ST": "STREET",
+    "TCE": "TERRACE",
+}
+
+
 def normalise_address(address: str) -> str:
     """Normalise an address string for the Council ADDRESS field."""
-    return " ".join(address.upper().strip().split())
+    return " ".join(address.upper().replace(",", " ").strip().split())
+
+
+def expand_street_suffixes(address: str) -> str:
+    """Expand common abbreviated street suffixes to match MBRC_Waste."""
+    tokens = normalise_address(address).split()
+    return " ".join(_STREET_SUFFIX_EXPAND.get(tok, tok) for tok in tokens)
 
 
 def build_where_clause(address: str) -> str:
@@ -355,13 +386,17 @@ class _SeqwaterHTMLParser(HTMLParser):
         self.rows: list[tuple[str, float, str | None]] = []
 
     def _flush(self) -> None:
-        if self._current_name is not None and self._current_pct is not None:
+        if (
+            self._current_name is not None
+            and self._current_pct is not None
+            and self._current_source_id is not None
+        ):
             self.rows.append(
                 (self._current_name, self._current_pct, self._current_source_id)
             )
-            self._current_name = None
-            self._current_pct = None
-            self._current_source_id = None
+        self._current_name = None
+        self._current_pct = None
+        self._current_source_id = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = dict(attrs)
@@ -369,21 +404,14 @@ class _SeqwaterHTMLParser(HTMLParser):
         href = attr_map.get("href") or ""
         if tag == "li":
             self._flush()
-            self._current_name = None
-            self._current_pct = None
-            self._current_source_id = None
-        if "dam-levels#source=" in href:
+        if "dam-levels#source=" in href and self._current_source_id is None:
             match = re.search(r"source=(\d+)", href)
             if match:
                 self._current_source_id = match.group(1)
-        if "dam-levels-list__name" in cls:
-            if self._current_name is not None and self._current_pct is not None:
-                self._flush()
+        if "dam-levels-list__name" in cls and self._current_name is None:
             self._in_name = True
             self._buf = []
-        elif "dam-levels-list__current-percentage" in cls:
-            if self._current_name is not None and self._current_pct is not None:
-                self._flush()
+        elif "dam-levels-list__current-percentage" in cls and self._current_pct is None:
             self._in_pct = True
             self._buf = []
 
@@ -498,7 +526,12 @@ def parse_school_holidays_ics(ics_text: str) -> list[HolidayEvent]:
             dtend = None
             continue
         if line == "END:VEVENT":
-            if in_event and summary and dtstart is not None:
+            if (
+                in_event
+                and summary
+                and "school holiday" in summary.lower()
+                and dtstart is not None
+            ):
                 end = (
                     dtend
                     if dtend is not None and dtend > dtstart
@@ -541,21 +574,58 @@ class MoretonBayClient:
         self._timeout = ClientTimeout(total=HTTP_TIMEOUT_SECONDS)
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
+    async def _request(
+        self,
+        url: str,
+        *,
+        params: dict[str, str] | None = None,
+        expect_json: bool = True,
+    ) -> Any:
+        """Perform a bounded HTTP GET with retries on transient errors."""
+        headers = {"User-Agent": USER_AGENT}
+        last_error: BaseException | None = None
+        for attempt in range(HTTP_MAX_RETRIES + 1):
+            try:
+                async with (
+                    self._semaphore,
+                    self._session.get(
+                        url,
+                        params=params,
+                        timeout=self._timeout,
+                        headers=headers,
+                    ) as response,
+                ):
+                    if (
+                        response.status in RETRYABLE_STATUS_CODES
+                        and attempt < HTTP_MAX_RETRIES
+                    ):
+                        await asyncio.sleep(HTTP_RETRY_BASE_DELAY * (2**attempt))
+                        continue
+                    response.raise_for_status()
+                    if expect_json:
+                        return await response.json(content_type=None)
+                    return await response.text()
+            except ClientResponseError as err:
+                if err.status in RETRYABLE_STATUS_CODES and attempt < HTTP_MAX_RETRIES:
+                    last_error = err
+                    await asyncio.sleep(HTTP_RETRY_BASE_DELAY * (2**attempt))
+                    continue
+                raise MoretonBayApiError(f"Request failed for {url}: {err}") from err
+            except (ClientError, TimeoutError, ValueError) as err:
+                last_error = err
+                if attempt < HTTP_MAX_RETRIES:
+                    await asyncio.sleep(HTTP_RETRY_BASE_DELAY * (2**attempt))
+                    continue
+                raise MoretonBayApiError(f"Request failed for {url}: {err}") from err
+        raise MoretonBayApiError(f"Request failed for {url}: {last_error}")
+
     async def _get_json(
         self,
         url: str,
         params: dict[str, str] | None = None,
     ) -> Any:
         """Perform a bounded, timed HTTP GET and decode JSON."""
-        async with self._semaphore:
-            try:
-                async with self._session.get(
-                    url, params=params, timeout=self._timeout
-                ) as response:
-                    response.raise_for_status()
-                    return await response.json(content_type=None)
-            except (ClientError, TimeoutError, ValueError) as err:
-                raise MoretonBayApiError(f"Request failed for {url}: {err}") from err
+        return await self._request(url, params=params, expect_json=True)
 
     async def _get_text(
         self,
@@ -563,15 +633,7 @@ class MoretonBayClient:
         params: dict[str, str] | None = None,
     ) -> str:
         """Perform a bounded, timed HTTP GET and return text."""
-        async with self._semaphore:
-            try:
-                async with self._session.get(
-                    url, params=params, timeout=self._timeout
-                ) as response:
-                    response.raise_for_status()
-                    return await response.text()
-            except (ClientError, TimeoutError) as err:
-                raise MoretonBayApiError(f"Request failed for {url}: {err}") from err
+        return str(await self._request(url, params=params, expect_json=False))
 
     async def _arcgis_query(
         self,
@@ -651,33 +713,38 @@ class MoretonBayClient:
         return parse_waste_feature(chosen.get("attributes") or {})
 
     async def fetch_waste_property(self, address: str) -> WasteProperty | None:
-        """Fetch waste collection schedule for an address (exact match then LIKE)."""
+        """Fetch waste schedule (exact match, LIKE, then expanded street suffixes)."""
         normalised = normalise_address(address)
         if not normalised:
             return None
-        features = await self._arcgis_query(
-            URL_WASTE,
-            {
-                "where": build_where_clause(normalised),
-                "outFields": _WASTE_OUT_FIELDS,
-                "returnGeometry": "false",
-                "resultRecordCount": "5",
-            },
-        )
-        if not features:
-            escaped = _escape_sql(normalised)
+        candidates = [normalised]
+        expanded = expand_street_suffixes(normalised)
+        if expanded != normalised:
+            candidates.append(expanded)
+        for candidate in candidates:
             features = await self._arcgis_query(
                 URL_WASTE,
                 {
-                    "where": f"upper(ADDRESS) LIKE '%{escaped}%'",
+                    "where": build_where_clause(candidate),
                     "outFields": _WASTE_OUT_FIELDS,
                     "returnGeometry": "false",
                     "resultRecordCount": "5",
                 },
             )
-        if not features:
-            return None
-        return parse_waste_feature(features[0].get("attributes") or {})
+            if not features:
+                escaped = _escape_sql(candidate)
+                features = await self._arcgis_query(
+                    URL_WASTE,
+                    {
+                        "where": f"upper(ADDRESS) LIKE '%{escaped}%'",
+                        "outFields": _WASTE_OUT_FIELDS,
+                        "returnGeometry": "false",
+                        "resultRecordCount": "5",
+                    },
+                )
+            if features:
+                return parse_waste_feature(features[0].get("attributes") or {})
+        return None
 
     async def _fetch_distinct_waste_field(
         self, where: str, field: str, limit: int = 500

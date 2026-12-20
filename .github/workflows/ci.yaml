@@ -6,6 +6,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-test:
     name: Lint, Type-check & Test
@@ -23,8 +26,25 @@ jobs:
       - name: Ruff lint
         run: uv run ruff check .
 
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
       - name: Mypy type check
         run: uv run mypy custom_components tests
+
+      - name: Validate JSON and translation parity
+        run: |
+          uv run python -c "
+          import json, pathlib
+          root = pathlib.Path('custom_components/moreton_bay')
+          strings = json.loads((root / 'strings.json').read_text())
+          en = json.loads((root / 'translations/en.json').read_text())
+          assert strings == en, 'strings.json and translations/en.json differ'
+          manifest = json.loads((root / 'manifest.json').read_text())
+          hacs = json.loads(pathlib.Path('hacs.json').read_text())
+          assert manifest['domain'] == 'moreton_bay'
+          assert hacs['name'] == manifest['name']
+          "
 
       - name: Pytest
         run: uv run pytest

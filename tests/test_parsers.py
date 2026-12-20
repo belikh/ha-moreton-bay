@@ -6,6 +6,7 @@ from datetime import date
 
 from custom_components.moreton_bay.client import (
     build_where_clause,
+    expand_street_suffixes,
     normalise_address,
     parse_bushfire_geojson,
     parse_nager_holidays,
@@ -24,7 +25,12 @@ class TestAddressHelpersAndWasteParser:
     """Tests for address normalisation, SQL escaping, and parse_waste_feature."""
 
     def test_normalise_and_build_where_clause(self) -> None:
-        assert normalise_address("  5   O'Brien  St ") == "5 O'BRIEN ST"
+        assert normalise_address("  5   O'Brien  St, Redcliffe ") == (
+            "5 O'BRIEN ST REDCLIFFE"
+        )
+        assert expand_street_suffixes("5 Creek St, Redcliffe") == (
+            "5 CREEK STREET REDCLIFFE"
+        )
         assert build_where_clause("5 O'Brien St") == "upper(ADDRESS) = '5 O''BRIEN ST'"
 
     def test_parse_waste_feature_full(self) -> None:
@@ -232,6 +238,28 @@ class TestSeqwaterDamsHtmlParser:
         assert dams["wivenhoe"].percentage == 74.8
         assert dams["somerset"].name == "Somerset Dam"
 
+    def test_ignores_rows_without_source_id_and_secondary_source_links(self) -> None:
+        html = """
+        <ul class="dam-levels-list">
+          <li>
+            <a href="/dam-levels#source=127">Somerset</a>
+            <a href="/dam-levels#source=490">Wivenhoe note</a>
+            <div class="dam-levels-list__name">Somerset Dam</div>
+            <div class="dam-levels-list__name">Wivenhoe Dam</div>
+            <div class="dam-levels-list__current-percentage">79.9%</div>
+            <div class="dam-levels-list__current-percentage">99.9%</div>
+          </li>
+          <li>
+            <div class="dam-levels-list__name">Wivenhoe Dam</div>
+            <div class="dam-levels-list__current-percentage">100.0%</div>
+          </li>
+        </ul>
+        """
+        dams = parse_seqwater_dams_html(html)
+        assert list(dams.keys()) == ["somerset"]
+        assert dams["somerset"].percentage == 79.9
+        assert dams["somerset"].source_id == "127"
+
     def test_empty_html_returns_empty_dict(self) -> None:
         assert parse_seqwater_dams_html("<html><body>No dams</body></html>") == {}
 
@@ -289,6 +317,14 @@ class TestHolidayParsers:
             "BEGIN:VEVENT\r\n"
             "SUMMARY:Autumn School Holidays\r\n"
             "DTSTART:20260403T000000Z\r\n"
+            "END:VEVENT\r\n"
+            "BEGIN:VEVENT\r\n"
+            "SUMMARY:Australia Day Public Holiday\r\n"
+            "DTSTART;VALUE=DATE:20260126\r\n"
+            "END:VEVENT\r\n"
+            "BEGIN:VEVENT\r\n"
+            "SUMMARY:Staff Development Day/Student Free Day\r\n"
+            "DTSTART;VALUE=DATE:20260122\r\n"
             "END:VEVENT\r\n"
             "BEGIN:VEVENT\r\n"
             "SUMMARY:Invalid Event\r\n"

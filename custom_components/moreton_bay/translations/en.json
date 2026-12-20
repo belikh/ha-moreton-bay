@@ -80,7 +80,9 @@
       }
     },
     "error": {
-      "invalid_zone": "The selected zone does not exist or has no latitude/longitude coordinates."
+      "invalid_zone": "The selected zone does not exist or has no latitude/longitude coordinates.",
+      "address_not_found": "No Moreton Bay waste schedule matched that address.",
+      "cannot_connect": "Unable to reach City of Moreton Bay Open Data. Please try again."
     }
   },
   "entity": {

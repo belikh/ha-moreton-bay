@@ -10,9 +10,9 @@
    <h1>City of Moreton Bay</h1>
 
 .. meta::
-   :description: Home Assistant integration for the City of Moreton Bay, Queensland — waste & recycling calendars, live rainfall and creek flood gauges, QFD bushfire warnings, road closures, DESI storm tides and wave buoys, Seqwater dams, property overlays, and QLD holidays.
+   :description: Home Assistant integration for the City of Moreton Bay, Queensland: waste and recycling calendars, live rainfall and creek flood gauges, QFD bushfire warnings, road closures, DESI storm tides and wave buoys, Seqwater dams, property overlays, and QLD holidays.
 
-Home Assistant integration for the **City of Moreton Bay**, Queensland. Every feed is public and **token-free** — no API keys, no add-ons, no MQTT broker.
+Home Assistant integration for the **City of Moreton Bay**, Queensland. Every feed is public and token-free, with no API keys, add-ons, or MQTT broker.
 
 `Install`_ · `Configuration`_ · `Entities`_ · `Automations`_ · `Develop`_
 
@@ -44,7 +44,7 @@ Setup is a two-step flow with native **Reconfigure** and **Options** support.
    * - |pin-l| |pin-d| Location
      - Home Assistant zone (default ``zone.home``), local search radius (1–50 km, default 5 km), bushfire warning radius (5–100 km, default 25 km), and optional manual waste address (leave blank to auto-detect from zone coordinates).
    * - |check-l| |check-d| Confirm
-     - Review the matched Council address, bin day, and recycle week — or override the address / continue without a bin schedule.
+     - Review the matched Council address, bin day, and recycle week, or override the address / continue without a bin schedule.
 
 Adjust zone, radii, address, or tiered polling intervals (Emergency: 10 min, Coastal: 30 min, Community/Waste: 6 h) anytime under **Configure** or **Reconfigure**.
 
@@ -72,7 +72,7 @@ Entities are grouped into 7 Home Assistant service devices:
      - Nearest Council rainfall gauge (1h / 24h mm + 3h/6h/12h attributes) and creek/river water-level gauge (m, flood thresholds, margin, ``Local flood alert``).
    * - |refresh-l| |refresh-d| Coast & Water
      - sensor
-     - Nearest QLD DESI storm-tide gauge (Scarborough, Donnybrook, Whyte Island, Tangalooma — tide & storm surge residual), wave buoy (Woorim, North Moreton Bay, Brisbane Mk4 — wave height & sea temp), and Seqwater dam levels (North Pine, Sideling Creek, Wivenhoe, Somerset).
+     - Nearest QLD DESI storm-tide gauge (Scarborough, Donnybrook, Whyte Island, Tangalooma: tide and storm surge residual), wave buoy (Woorim, North Moreton Bay, Brisbane Mk4: wave height and sea temp), and Seqwater dam levels (North Pine, Sideling Creek, Wivenhoe, Somerset).
    * - |file-l| |file-d| Community
      - sensor
      - Nearby development applications (MyStreet), capital projects, planned burns, nearest waste facility, and nearest off-leash dog park.
@@ -89,7 +89,7 @@ Entities are grouped into 7 Home Assistant service devices:
      <tr align="left"><th>Note</th></tr>
      <tr><td>
 
-General waste is weekly; recycling and garden organics alternate fortnightly (``WEEK 1`` / ``WEEK 2``). Public-holiday bin shifts are not modelled separately.
+General waste is weekly; recycling and garden organics alternate fortnightly (``WEEK 1`` / ``WEEK 2``). Public-holiday bin shifts are not modelled separately. Queensland school-holiday parsing keeps ``School Holidays`` periods only and drops public-holiday and student-free entries from the Department of Education ICS feed. Transient HTTP 429 and 5xx failures retry with exponential backoff.
 
 .. raw:: html
 
@@ -103,7 +103,7 @@ Automations
 
 .. code-block:: yaml
 
-   alias: "Moreton Bay — Bin Night Reminder"
+   alias: "Moreton Bay: Bin Night Reminder"
    trigger:
      - platform: time
        at: "18:00:00"
@@ -119,7 +119,7 @@ Automations
 
 .. code-block:: yaml
 
-   alias: "Moreton Bay — Emergency Alert"
+   alias: "Moreton Bay: Emergency Alert"
    trigger:
      - platform: state
        entity_id:
@@ -141,10 +141,11 @@ Develop
 
    uv sync
    uv run ruff check .
+   uv run ruff format --check .
    uv run mypy custom_components tests
    uv run pytest
 
-The ``ci``, ``hacs``, and ``hassfest`` workflows in ``.github/workflows/`` validate linting, typing, tests, HACS, and Home Assistant compliance on GitHub.
+The ``ci``, ``hacs``, and ``hassfest`` workflows in ``.github/workflows/`` validate linting, formatting, typing, JSON and translation parity, tests, HACS, and Home Assistant compliance on GitHub.
 
 |
 

@@ -341,6 +341,14 @@ class MoretonBayConfigFlow(ConfigFlow, domain=DOMAIN):
                         address = waste.address or normalise_address(address)
 
             if not errors:
+                candidate_uid = _build_unique_id(zone, address)
+                for other in self._async_current_entries():
+                    if (
+                        other.entry_id != entry.entry_id
+                        and other.unique_id == candidate_uid
+                    ):
+                        return self.async_abort(reason="already_configured")
+
                 data_updates: dict[str, Any] = {
                     CONF_ZONE: zone,
                     CONF_RADIUS_KM: radius_km,
@@ -354,6 +362,7 @@ class MoretonBayConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
                 return self.async_update_reload_and_abort(
                     entry,
+                    unique_id=candidate_uid,
                     title=_entry_title(self.hass, zone),
                     data_updates=data_updates,
                     options=remaining_options,
@@ -388,7 +397,8 @@ class MoretonBayOptionsFlow(OptionsFlow):
         )
 
         zone = str(get_entry_option(entry, CONF_ZONE, DEFAULT_ZONE) or DEFAULT_ZONE)
-        address = str(get_entry_option(entry, CONF_ADDRESS, "") or "")
+        current_address = str(get_entry_option(entry, CONF_ADDRESS, "") or "")
+        address = current_address
         radius_km = float(get_entry_option(entry, CONF_RADIUS_KM, DEFAULT_RADIUS_KM))
         bushfire_radius_km = float(
             get_entry_option(entry, CONF_BUSHFIRE_RADIUS_KM, DEFAULT_BUSHFIRE_RADIUS_KM)
@@ -436,7 +446,22 @@ class MoretonBayOptionsFlow(OptionsFlow):
 
             if _zone_coordinates(self.hass, zone) is None:
                 errors[CONF_ZONE] = "invalid_zone"
-            else:
+            elif address and normalise_address(address) != normalise_address(
+                current_address
+            ):
+                client = MoretonBayClient(async_get_clientsession(self.hass))
+                try:
+                    waste = await client.fetch_waste_property(address)
+                except MoretonBayApiError:
+                    _LOGGER.warning("Failed to validate waste address in options flow")
+                    errors["base"] = "cannot_connect"
+                else:
+                    if waste is None:
+                        errors[CONF_ADDRESS] = "address_not_found"
+                    else:
+                        address = waste.address or normalise_address(address)
+
+            if not errors:
                 return self.async_create_entry(
                     title="",
                     data={
